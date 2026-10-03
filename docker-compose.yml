@@ -1,0 +1,400 @@
+services:
+  localstack:
+    image: localstack/localstack:4
+    environment:
+      - SERVICES=s3,dynamodb,sqs,sns
+      - DEBUG=0
+      - PERSISTENCE=1
+      - AWS_DEFAULT_REGION=eu-central-1
+    ports:
+      - "4566:4566"
+    volumes:
+      - ./localstack-init:/etc/localstack/init/ready.d:ro,z
+      # PERSISTENCE=1's actual state directory — survives `docker compose
+      # down`/`up` (it's a bind mount, not a named volume, so even `down -v`
+      # won't touch it). Without this, PERSISTENCE=1 alone does nothing
+      # useful: the state would still live only in the removed container's
+      # writable layer. The init script (above) has to be idempotent against
+      # this — see its own comments — since it now re-runs against a
+      # backing store that may already have everything in it.
+      - ./localstack-data:/var/lib/localstack:z
+      # NOT the same thing as the line above. PERSISTENCE=1 (and this whole
+      # bind mount) only actually persists DynamoDB — its backend writes a
+      # real on-disk store regardless of edition. S3's "Persistence"
+      # snapshot/reload mechanism is a paid-plan-only LocalStack feature
+      # (confirmed: docs list it under "Included in Plans: Base, Ultimate",
+      # and `/_localstack/info` on this image reports
+      # `"edition": "community", "is_license_activated": false`) — S3
+      # objects live in memory only here and vanish on every container
+      # recreation, `PERSISTENCE=1` or not. This second mount is the manual
+      # community-edition workaround: `scripts/backup-s3.sh` syncs the
+      # bucket into it before you tear the stack down, and
+      # `localstack-init/init-aws.sh` syncs it back in on the next `up`. See
+      # vod-infra/README.md's "Data persistence across restarts" section.
+      - ./s3-backup:/s3-backup:z
+    healthcheck:
+      # Not /_localstack/health — that reports healthy as soon as the core
+      # HTTP API is up, before the ready.d init script (which actually
+      # creates the bucket/tables/queues) has finished. This waits for the
+      # init script itself, so `depends_on: condition: service_healthy`
+      # genuinely means "resources exist", not just "API is reachable".
+      test:
+        - "CMD-SHELL"
+        - >-
+          curl -s http://localhost:4566/_localstack/init/ready |
+          python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["completed"] else 1)'
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.60
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    ports:
+      - "16686:16686" # UI — http://localhost:16686
+
+  upload-service:
+    build:
+      context: ../vod-upload-service
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+      - "9464:9464"
+    environment:
+      SERVICE_NAME: upload-service
+      ENVIRONMENT: local
+      AWS_REGION: eu-central-1
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      S3_BUCKET_NAME: upload-service-media
+      DYNAMODB_TABLE_NAME: upload-service-uploads
+      SNS_TOPIC_ARN: arn:aws:sns:eu-central-1:000000000000:upload-events
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+    restart: unless-stopped
+    depends_on:
+      localstack:
+        condition: service_healthy
+
+  catalog-service:
+    build:
+      context: ../vod-catalog-service
+      dockerfile: Dockerfile
+    ports:
+      - "8001:8000"
+      - "9465:9464"
+    environment:
+      SERVICE_NAME: catalog-service
+      ENVIRONMENT: local
+      AWS_REGION: eu-central-1
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      DYNAMODB_TABLE_NAME: catalog-service-entries
+      SQS_QUEUE_URL: http://localstack:4566/000000000000/upload-events
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+    restart: unless-stopped
+    depends_on:
+      localstack:
+        condition: service_healthy
+
+  catalog-service-worker:
+    build:
+      context: ../vod-catalog-service
+      dockerfile: Dockerfile
+    command: ["python", "-m", "catalog_service.worker"]
+    ports:
+      - "9466:9464"
+    environment:
+      SERVICE_NAME: catalog-service-worker
+      ENVIRONMENT: local
+      AWS_REGION: eu-central-1
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      DYNAMODB_TABLE_NAME: catalog-service-entries
+      SQS_QUEUE_URL: http://localstack:4566/000000000000/upload-events
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+    restart: unless-stopped
+    depends_on:
+      localstack:
+        condition: service_healthy
+
+  catalog-service-transcoding-worker:
+    build:
+      context: ../vod-catalog-service
+      dockerfile: Dockerfile
+    command: ["python", "-m", "catalog_service.worker_transcoding"]
+    ports:
+      - "9469:9464"
+    environment:
+      SERVICE_NAME: catalog-service-transcoding-worker
+      ENVIRONMENT: local
+      AWS_REGION: eu-central-1
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      DYNAMODB_TABLE_NAME: catalog-service-entries
+      TRANSCODING_EVENTS_QUEUE_URL: http://localstack:4566/000000000000/catalog-service-transcoding-events
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+    restart: unless-stopped
+    depends_on:
+      localstack:
+        condition: service_healthy
+
+  transcoding-service:
+    build:
+      context: ../vod-transcoding-service
+      dockerfile: Dockerfile
+    ports:
+      - "8002:8000"
+      - "9467:9464"
+    environment:
+      SERVICE_NAME: transcoding-service
+      ENVIRONMENT: local
+      AWS_REGION: eu-central-1
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      S3_BUCKET_NAME: upload-service-media
+      SQS_QUEUE_URL: http://localstack:4566/000000000000/transcoding-jobs
+      SNS_TOPIC_ARN: arn:aws:sns:eu-central-1:000000000000:transcoding-events
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+    restart: unless-stopped
+    depends_on:
+      localstack:
+        condition: service_healthy
+
+  transcoding-service-worker:
+    build:
+      context: ../vod-transcoding-service
+      dockerfile: Dockerfile
+    command: ["python", "-m", "transcoding_service.worker"]
+    ports:
+      - "9468:9464"
+    environment:
+      SERVICE_NAME: transcoding-service-worker
+      ENVIRONMENT: local
+      AWS_REGION: eu-central-1
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      S3_BUCKET_NAME: upload-service-media
+      SQS_QUEUE_URL: http://localstack:4566/000000000000/transcoding-jobs
+      SNS_TOPIC_ARN: arn:aws:sns:eu-central-1:000000000000:transcoding-events
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+    restart: unless-stopped
+    depends_on:
+      localstack:
+        condition: service_healthy
+
+  delivery-service:
+    build:
+      context: ../vod-delivery-service
+      dockerfile: Dockerfile
+    ports:
+      - "8003:8000"
+      - "9470:9464"
+    environment:
+      SERVICE_NAME: delivery-service
+      ENVIRONMENT: local
+      AWS_REGION: eu-central-1
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      S3_BUCKET_NAME: upload-service-media
+      # Must stay "localhost", not "localstack" — this is the host embedded
+      # (and SigV4-signed) in presigned URLs, which a browser on the host
+      # machine resolves; "localstack" only exists inside this network. See
+      # config.py's public_s3_endpoint_url comment.
+      PUBLIC_S3_ENDPOINT_URL: http://localhost:4566
+      CATALOG_SERVICE_BASE_URL: http://catalog-service:8000
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+    restart: unless-stopped
+    depends_on:
+      localstack:
+        condition: service_healthy
+      catalog-service:
+        condition: service_started
+
+  notification-service:
+    build:
+      context: ../vod-notification-service
+      dockerfile: Dockerfile
+    ports:
+      - "8004:8000"
+      - "9471:9464"
+    environment:
+      SERVICE_NAME: notification-service
+      ENVIRONMENT: local
+      AWS_REGION: eu-central-1
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      DYNAMODB_TABLE_NAME: notification-service-notifications
+      TRANSCODING_EVENTS_QUEUE_URL: http://localstack:4566/000000000000/notification-service-transcoding-events
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+    restart: unless-stopped
+    depends_on:
+      localstack:
+        condition: service_healthy
+
+  notification-service-worker:
+    build:
+      context: ../vod-notification-service
+      dockerfile: Dockerfile
+    command: ["python", "-m", "notification_service.worker"]
+    ports:
+      - "9472:9464"
+    environment:
+      SERVICE_NAME: notification-service-worker
+      ENVIRONMENT: local
+      AWS_REGION: eu-central-1
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      DYNAMODB_TABLE_NAME: notification-service-notifications
+      TRANSCODING_EVENTS_QUEUE_URL: http://localstack:4566/000000000000/notification-service-transcoding-events
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+    restart: unless-stopped
+    depends_on:
+      localstack:
+        condition: service_healthy
+
+  knowledge-graph-service:
+    build:
+      context: ../vod-knowledge-graph-service
+      dockerfile: Dockerfile
+    ports:
+      - "8006:8000"
+      - "9474:9464"
+    environment:
+      SERVICE_NAME: knowledge-graph-service
+      ENVIRONMENT: local
+      # NOT /app/data (that's where the image's own baked-in
+      # topology.ttl lives, COPY'd in at build time) — a bind mount
+      # straight onto /app/data would shadow the whole directory,
+      # including that static seed file. This mounts a separate path
+      # instead — see vod-knowledge-graph-service/CLAUDE.md's
+      # "Persistence" section.
+      INCIDENTS_PATH: /app/state/incidents.ttl
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+    volumes:
+      - ./knowledge-graph-data:/app/state:z
+    restart: unless-stopped
+    # No depends_on — this service has no external dependencies at all
+    # (no AWS/LocalStack, no other service calls), unlike everything else
+    # in this file.
+
+  agent-service:
+    build:
+      context: ../vod-agent-service
+      dockerfile: Dockerfile
+    ports:
+      - "8005:8000"
+      - "9473:9464"
+    environment:
+      SERVICE_NAME: agent-service
+      ENVIRONMENT: local
+      # Real, billed credentials — come from vod-infra/.env (gitignored, see
+      # vod-infra/.env.example), not hardcoded here like every other service's
+      # fake test/test AWS creds against LocalStack.
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OPENAI_MODEL: ${OPENAI_MODEL}
+      PROMETHEUS_BASE_URL: http://prometheus:9090
+      LOKI_BASE_URL: http://loki:3100
+      JAEGER_BASE_URL: http://jaeger:16686
+      KNOWLEDGE_GRAPH_BASE_URL: http://knowledge-graph-service:8000
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+      - loki
+      - jaeger
+      - knowledge-graph-service
+
+  prometheus:
+    image: prom/prometheus:v3.13.3
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z
+    ports:
+      - "9090:9090" # UI + HTTP API — http://localhost:9090
+    restart: unless-stopped
+
+  # Ephemeral, like `jaeger` below — no persistent volume for its TSDB.
+  # Metrics/log history doesn't survive a restart any more than traces do
+  # in this stack; only DynamoDB (via localstack-data) and, going forward,
+  # S3 (via scripts/backup-s3.sh) get that treatment, because those hold
+  # actual demo content, not regenerable telemetry.
+  loki:
+    image: grafana/loki:3.7.7
+    ports:
+      - "3100:3100" # HTTP API (push/query) — used by `alloy` and Grafana
+    restart: unless-stopped
+
+  alloy:
+    image: grafana/alloy:v1.19.2
+    # Reads the Docker socket to discover every container and tail its
+    # stdout/stderr — see alloy/config.alloy's own comment for why this is
+    # unfiltered (all containers on the host, not just this project's).
+    # `label=disable` (not a `:z`/`:Z` bind-mount suffix) is deliberate:
+    # relabeling /var/run/docker.sock itself would change a *host* file's
+    # SELinux label and risk breaking the Docker daemon's own access to
+    # its own socket for every other container on the machine, not just
+    # this one — see vod-infra/README.md's SELinux section before changing
+    # this to `:z`.
+    security_opt:
+      - label=disable
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro,z
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    ports:
+      - "12345:12345" # Alloy's own UI (pipeline/component health)
+    depends_on:
+      - loki
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.0.8
+    ports:
+      - "3000:3000" # UI — http://localhost:3000
+    environment:
+      # No real users, no secrets worth protecting — same "deliberately
+      # permissive for local-only dev" reasoning as every service's
+      # CORSMiddleware wildcard. Tighten before any real deployment.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro,z
+      # Referenced by provisioning/dashboards/dashboards.yml's `path` — the
+      # actual dashboard JSON lives here, separate from the provider config
+      # above it, same split as most Grafana provisioning setups.
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro,z
+    depends_on:
+      - prometheus
+      - loki
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ../vod-frontend
+      dockerfile: Dockerfile
+    ports:
+      - "4200:80"
+    restart: unless-stopped
+    depends_on:
+      upload-service:
+        condition: service_started
+      catalog-service:
+        condition: service_started
+      delivery-service:
+        condition: service_started
+      notification-service:
+        condition: service_started

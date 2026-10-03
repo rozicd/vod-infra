@@ -1,0 +1,59 @@
+# Scrapes every app service's own OTel-SDK-backed Prometheus endpoint.
+# Every service/worker exposes it on its *internal* container port 9464
+# (settings.otel_metrics_port default — see each service's telemetry.py),
+# regardless of the different host-mapped ports docker-compose.yml uses to
+# avoid collisions (9464-9472) — Prometheus runs inside the same compose
+# network and reaches each container by its service name, so it always
+# uses the one true internal port.
+#
+# One job per service/worker (not one job with many targets) so each
+# scrape's `job` label is immediately the service name in PromQL — this is
+# the label the agent's future `query_metrics` tool and any Grafana
+# dashboard will filter/group by.
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: upload-service
+    static_configs:
+      - targets: ["upload-service:9464"]
+
+  - job_name: catalog-service
+    static_configs:
+      - targets: ["catalog-service:9464"]
+
+  - job_name: catalog-service-worker
+    static_configs:
+      - targets: ["catalog-service-worker:9464"]
+
+  - job_name: catalog-service-transcoding-worker
+    static_configs:
+      - targets: ["catalog-service-transcoding-worker:9464"]
+
+  - job_name: transcoding-service
+    static_configs:
+      - targets: ["transcoding-service:9464"]
+
+  - job_name: transcoding-service-worker
+    static_configs:
+      - targets: ["transcoding-service-worker:9464"]
+
+  - job_name: delivery-service
+    static_configs:
+      - targets: ["delivery-service:9464"]
+
+  - job_name: notification-service
+    static_configs:
+      - targets: ["notification-service:9464"]
+
+  - job_name: notification-service-worker
+    static_configs:
+      - targets: ["notification-service-worker:9464"]
+
+  - job_name: knowledge-graph-service
+    static_configs:
+      - targets: ["knowledge-graph-service:9464"]
+
+  - job_name: agent-service
+    static_configs:
+      - targets: ["agent-service:9464"]

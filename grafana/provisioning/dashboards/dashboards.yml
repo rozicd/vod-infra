@@ -1,0 +1,15 @@
+# The provider config — points Grafana at where the actual dashboard JSON
+# files live (grafana/dashboards/, mounted separately in docker-compose.yml
+# at /etc/grafana/dashboards). Not the dashboards themselves.
+apiVersion: 1
+
+providers:
+  - name: default
+    orgId: 1
+    folder: ""
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/dashboards

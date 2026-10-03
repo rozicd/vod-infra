@@ -1,0 +1,30 @@
+# Auto-provisioned on Grafana startup (mounted at
+# /etc/grafana/provisioning/datasources) — same "no manual setup" idea as
+# localstack-init/init-aws.sh, just for Grafana instead of LocalStack.
+#
+# Explicit `uid`s (Grafana would otherwise generate random ones) — the
+# starter dashboard (grafana/dashboards/vod-platform-overview.json)
+# references these exact uids in each panel's `datasource` field, so they
+# must stay stable. Provisioning reconciles by `name`, so setting these on
+# already-running datasources updates them in place rather than duplicating.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+
+  - name: Loki
+    uid: loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+
+  - name: Jaeger
+    uid: jaeger
+    type: jaeger
+    access: proxy
+    url: http://jaeger:16686

@@ -1,0 +1,41 @@
+// Ships every container's stdout/stderr to Loki. Ported from Grafana's own
+// documented Alloy + Docker example (grafana/loki repo,
+// examples/getting-started/alloy-local-config.yaml) — ordinary Promtail
+// isn't used here because it reached end-of-life in March 2026; Alloy is
+// its replacement and the currently-recommended Loki client.
+//
+// Deliberately unfiltered: this discovers every container on the Docker
+// host, not just this compose project's — fine for a single-purpose local
+// dev machine. If this host ever runs unrelated containers too, add a
+// discovery.relabel rule with action "keep" against the
+// `com.docker.compose.project` container label to scope it down.
+discovery.docker "containers" {
+	host             = "unix:///var/run/docker.sock"
+	refresh_interval = "5s"
+}
+
+// Only used for its `.rules` export below (its own `targets`/`output`
+// aren't consumed) — same structure as Grafana's own example.
+discovery.relabel "containers" {
+	targets = []
+
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/(.*)"
+		target_label  = "container"
+	}
+}
+
+loki.source.docker "containers" {
+	host             = "unix:///var/run/docker.sock"
+	targets          = discovery.docker.containers.targets
+	forward_to       = [loki.write.default.receiver]
+	relabel_rules    = discovery.relabel.containers.rules
+	refresh_interval = "5s"
+}
+
+loki.write "default" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}

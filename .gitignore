@@ -1,0 +1,22 @@
+# LocalStack's persisted state (PERSISTENCE=1) — local runtime data, not
+# something to commit.
+localstack-data/
+
+# Manual S3 backup (scripts/backup-s3.sh) — local runtime data (real video
+# files), not something to commit. Keep the directory itself (see
+# .gitkeep) so the docker-compose bind mount has something to mount.
+s3-backup/*
+!s3-backup/.gitkeep
+
+# Real, billed credentials (OPENAI_API_KEY) for `docker compose`'s own
+# ${VAR} substitution in docker-compose.yml — see .env.example. Distinct
+# from each service's own .env (also gitignored), which is only read when
+# running that service directly via `uv run`, not through compose.
+.env
+
+# knowledge-graph-service's dynamic incident data (bind-mounted at
+# /app/state in its container) — local runtime data, not something to
+# commit, same reasoning as localstack-data/s3-backup above.
+knowledge-graph-data/*
+!knowledge-graph-data/.gitkeep
+
