@@ -20,3 +20,8 @@ s3-backup/*
 knowledge-graph-data/*
 !knowledge-graph-data/.gitkeep
 
+
+# chaos-injector's ground-truth log (bind-mounted at /app/state) — local
+# runtime data from evaluation runs, not something to commit.
+chaos-state/*
+!chaos-state/.gitkeep

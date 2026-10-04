@@ -55,6 +55,8 @@ services:
       - "16686:16686" # UI — http://localhost:16686
 
   upload-service:
+    labels:
+      chaos.target: "true"
     build:
       context: ../vod-upload-service
       dockerfile: Dockerfile
@@ -78,6 +80,8 @@ services:
         condition: service_healthy
 
   catalog-service:
+    labels:
+      chaos.target: "true"
     build:
       context: ../vod-catalog-service
       dockerfile: Dockerfile
@@ -100,6 +104,8 @@ services:
         condition: service_healthy
 
   catalog-service-worker:
+    labels:
+      chaos.target: "true"
     build:
       context: ../vod-catalog-service
       dockerfile: Dockerfile
@@ -122,6 +128,8 @@ services:
         condition: service_healthy
 
   catalog-service-transcoding-worker:
+    labels:
+      chaos.target: "true"
     build:
       context: ../vod-catalog-service
       dockerfile: Dockerfile
@@ -144,6 +152,8 @@ services:
         condition: service_healthy
 
   transcoding-service:
+    labels:
+      chaos.target: "true"
     build:
       context: ../vod-transcoding-service
       dockerfile: Dockerfile
@@ -167,6 +177,8 @@ services:
         condition: service_healthy
 
   transcoding-service-worker:
+    labels:
+      chaos.target: "true"
     build:
       context: ../vod-transcoding-service
       dockerfile: Dockerfile
@@ -190,6 +202,8 @@ services:
         condition: service_healthy
 
   delivery-service:
+    labels:
+      chaos.target: "true"
     build:
       context: ../vod-delivery-service
       dockerfile: Dockerfile
@@ -209,7 +223,9 @@ services:
       # machine resolves; "localstack" only exists inside this network. See
       # config.py's public_s3_endpoint_url comment.
       PUBLIC_S3_ENDPOINT_URL: http://localhost:4566
-      CATALOG_SERVICE_BASE_URL: http://catalog-service:8000
+      # Via toxiproxy (pass-through until chaos-injector adds a toxic) so
+      # the delivery -> catalog edge can be fault-injected. See toxiproxy/.
+      CATALOG_SERVICE_BASE_URL: http://toxiproxy:8100
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
     restart: unless-stopped
     depends_on:
@@ -217,8 +233,12 @@ services:
         condition: service_healthy
       catalog-service:
         condition: service_started
+      toxiproxy:
+        condition: service_started
 
   notification-service:
+    labels:
+      chaos.target: "true"
     build:
       context: ../vod-notification-service
       dockerfile: Dockerfile
@@ -241,6 +261,8 @@ services:
         condition: service_healthy
 
   notification-service-worker:
+    labels:
+      chaos.target: "true"
     build:
       context: ../vod-notification-service
       dockerfile: Dockerfile
@@ -313,6 +335,46 @@ services:
       - loki
       - jaeger
       - knowledge-graph-service
+
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
+    ports:
+      - "8474:8474" # admin API — used by chaos-injector
+    volumes:
+      - ./toxiproxy/toxiproxy.json:/config/toxiproxy.json:ro,z
+    restart: unless-stopped
+    depends_on:
+      - catalog-service
+
+  chaos-injector:
+    build:
+      context: ../vod-chaos-injector
+      dockerfile: Dockerfile
+    ports:
+      - "8007:8000"
+      - "9475:9464"
+    environment:
+      SERVICE_NAME: chaos-injector
+      ENVIRONMENT: local
+      TOXIPROXY_URL: http://toxiproxy:8474
+      GROUND_TRUTH_PATH: /app/state/ground-truth.jsonl
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+    volumes:
+      # Append-only ground-truth log, kept on the host so it survives
+      # container rebuilds — it's the evaluation's source of truth.
+      - ./chaos-state:/app/state:z
+      # Docker API access for resource/stop/kill faults. Root-equivalent on
+      # the host — the injector only acts on containers labelled
+      # chaos.target=true (see clients/docker.py). label=disable because
+      # SELinux (Fedora) otherwise blocks containers from the socket.
+      - /var/run/docker.sock:/var/run/docker.sock
+    security_opt:
+      - label=disable
+    restart: unless-stopped
+    depends_on:
+      toxiproxy:
+        condition: service_started
 
   prometheus:
     image: prom/prometheus:v3.13.3
