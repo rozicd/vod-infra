@@ -25,3 +25,8 @@ knowledge-graph-data/*
 # runtime data from evaluation runs, not something to commit.
 chaos-state/*
 !chaos-state/.gitkeep
+
+# agent-service's investigation log (bind-mounted at /app/state) — local
+# runtime data from alert-triggered investigations, not something to commit.
+agent-state/*
+!agent-state/.gitkeep

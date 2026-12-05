@@ -4,5 +4,11 @@
     "listen": "0.0.0.0:8100",
     "upstream": "catalog-service:8000",
     "enabled": true
+  },
+  {
+    "name": "localstack",
+    "listen": "0.0.0.0:8101",
+    "upstream": "localstack:4566",
+    "enabled": true
   }
 ]
