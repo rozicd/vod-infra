@@ -7,9 +7,10 @@
 # hints — a threat to validity for the evaluation. Change a rule only if it
 # is wrong for normal operation, never to catch a particular scenario.
 #
-# Coverage limits (known): no queue-depth or container-resource metrics are
-# exported, so a throttled/idle worker with no jobs in flight shows no
-# symptom here; a stopped/paused/killed worker is caught by TargetDown.
+# Coverage limits (known): no queue-depth metrics are exported; container CPU
+# throttling and OOM kills come from cAdvisor, but an idle worker with no jobs
+# in flight still shows no symptom. A stopped/paused/killed worker is caught by
+# TargetDown.
 groups:
   - name: vod-symptoms
     rules:
@@ -50,3 +51,29 @@ groups:
         annotations:
           summary: "{{ $labels.job }} p95 request latency is above 1s"
           description: "p95 HTTP latency of {{ $labels.job }} has been above 1000ms for 30s."
+
+      # Resource symptom, visible through cAdvisor: the container keeps wanting
+      # more CPU than its quota allows. Like the rules above it is generic —
+      # any service could show it — and says nothing about a cause.
+      - alert: HighCpuThrottling
+        expr: |
+          (
+            sum by (job) (rate(container_cpu_cfs_throttled_periods_total[1m]))
+            /
+            sum by (job) (rate(container_cpu_cfs_periods_total[1m]))
+          ) > 0.5
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} is being CPU-throttled"
+          description: "More than half of {{ $labels.job }}'s CPU scheduling periods in the last minute were throttled."
+
+      - alert: ContainerOomKilled
+        expr: sum by (job) (increase(container_oom_events_total[1m])) > 0
+        for: 0s
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }} was killed for running out of memory"
+          description: "{{ $labels.job }} had at least one out-of-memory kill in the last minute."

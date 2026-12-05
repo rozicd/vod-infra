@@ -352,6 +352,10 @@ services:
       ALERT_INVESTIGATIONS_ENABLED: ${ALERT_INVESTIGATIONS_ENABLED:-true}
       ALERT_INVESTIGATION_VARIANTS: ${ALERT_INVESTIGATION_VARIANTS:-kg_off,kg_on}
       INVESTIGATIONS_PATH: /app/state/investigations.jsonl
+      # What wakes the agent: "rules" (Prometheus alerts via Alertmanager),
+      # "polling" (the agent's own statistical detector) or "both". The
+      # evaluation runner switches it at runtime (PUT /detector).
+      DETECTOR_MODE: ${DETECTOR_MODE:-rules}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
     volumes:
       # Append-only investigation log, kept on the host so results survive
@@ -432,6 +436,36 @@ services:
       - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro,z
     ports:
       - "9093:9093" # UI + API — http://localhost:9093
+    restart: unless-stopped
+
+  # Per-container CPU/memory/throttling/OOM metrics — what makes resource
+  # faults (CPU starvation, memory limits) visible at all; the app services'
+  # own metrics only show HTTP symptoms. Deliberately minimal to stay light
+  # (the whole stack runs on a RAM-limited laptop): only the cpu, memory and
+  # oom_event collectors, Docker containers only, 15s housekeeping to match
+  # Prometheus' scrape interval. Prometheus then keeps just a handful of series
+  # (see prometheus/prometheus.yml). label=disable because SELinux (Fedora)
+  # otherwise blocks reading the host's cgroup/Docker files.
+  cadvisor:
+    image: ghcr.io/google/cadvisor:v0.61.1
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=15s
+      - --store_container_labels=false
+      - --enable_metrics=cpu,memory,oom_event
+      - --disable_root_cgroup_stats=true
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    devices:
+      - /dev/kmsg # OOM-kill detection reads the kernel log...
+    cap_add:
+      - SYSLOG # ...which the kernel only allows with CAP_SYSLOG (dmesg_restrict=1 on Fedora)
+    security_opt:
+      - label=disable
+    mem_limit: 200m
     restart: unless-stopped
 
   # Ephemeral, like `jaeger` below — no persistent volume for its TSDB.

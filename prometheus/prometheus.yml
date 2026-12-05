@@ -75,3 +75,34 @@ scrape_configs:
   - job_name: alertmanager
     static_configs:
       - targets: ["alertmanager:9093"]
+
+  # Per-container resource metrics. Filtered hard at scrape time (cAdvisor
+  # exposes thousands of series even with few collectors enabled):
+  #  - keep only usage / throttling / OOM series. The `*_spec_*` series
+  #    (configured CPU/memory limits) are deliberately NOT kept: they would
+  #    show directly which container the fault injector reconfigured, which is
+  #    the evaluation's ground truth. Throttling and OOM events are symptoms.
+  #  - relabel `job` to the compose service name (derived from the container
+  #    name), so these series join with the app services' series on `job`.
+  #  - drop the test harness and the observability tooling itself, and anything
+  #    that is not one of this project's containers.
+  - job_name: cadvisor
+    static_configs:
+      - targets: ["cadvisor:8080"]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: container_cpu_usage_seconds_total|container_cpu_cfs_periods_total|container_cpu_cfs_throttled_periods_total|container_memory_working_set_bytes|container_oom_events_total
+        action: keep
+      - source_labels: [name]
+        regex: vod-infra-(chaos-injector|toxiproxy|cadvisor|prometheus|alertmanager|grafana|loki|alloy|jaeger)-1
+        action: drop
+      - source_labels: [name]
+        regex: vod-infra-(.+)-1
+        target_label: job
+        replacement: "$1"
+        action: replace
+      - source_labels: [name]
+        regex: vod-infra-.+-1
+        action: keep
+      - regex: (id|image|container_label_.*)
+        action: labeldrop
