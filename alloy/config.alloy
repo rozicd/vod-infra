@@ -24,6 +24,15 @@ discovery.relabel "containers" {
 		regex         = "/(.*)"
 		target_label  = "container"
 	}
+
+	// The fault-injection harness is not part of the system under test: its
+	// logs state which fault is active, i.e. the evaluation's ground truth.
+	// Keep them out of Loki so the agent cannot read them.
+	rule {
+		source_labels = ["container"]
+		regex         = "vod-infra-(chaos-injector|toxiproxy)-1"
+		action        = "drop"
+	}
 }
 
 loki.source.docker "containers" {

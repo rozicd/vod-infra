@@ -1,0 +1,24 @@
+# One webhook receiver: agent-service's alert endpoint (POST /alerts, built
+# in the next step — until then Alertmanager logs failed notifications and
+# retries, which is harmless).
+#
+# No `group_by` on purpose: all firing alerts fall into ONE group, so a
+# single fault that shows up as several alerts (e.g. a service down AND its
+# caller returning 5xx) produces one notification and therefore one
+# investigation, not one per symptom. `group_wait` gives related alerts
+# time to fire before the first notification goes out. Because there is only
+# one group, it persists between faults, so a LATER fault's first notification
+# waits `group_interval`, not `group_wait` — kept short (30s) so detection
+# delay doesn't depend on whether a fault is the first or a later one. The
+# extra notifications this causes are suppressed by agent-service's cooldown.
+route:
+  receiver: agent-service
+  group_wait: 20s
+  group_interval: 30s
+  repeat_interval: 1h
+
+receivers:
+  - name: agent-service
+    webhook_configs:
+      - url: http://agent-service:8000/alerts
+        send_resolved: true

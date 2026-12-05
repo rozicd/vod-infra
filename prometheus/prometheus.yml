@@ -12,6 +12,17 @@
 # dashboard will filter/group by.
 global:
   scrape_interval: 15s
+  # Rules are evaluated this often; with the `for:` durations below it sets
+  # how quickly a fault can be detected (part of time-to-detect).
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
 
 scrape_configs:
   - job_name: upload-service
@@ -58,6 +69,9 @@ scrape_configs:
     static_configs:
       - targets: ["agent-service:9464"]
 
-  - job_name: chaos-injector
+  # chaos-injector is deliberately NOT scraped: its fault_active metric is the
+  # evaluation's ground truth and the agent can query Prometheus.
+
+  - job_name: alertmanager
     static_configs:
-      - targets: ["chaos-injector:9464"]
+      - targets: ["alertmanager:9093"]

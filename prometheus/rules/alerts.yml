@@ -1,0 +1,52 @@
+# Generic, symptom-based alert rules.
+#
+# Deliberately NOT tuned to the chaos scenarios: each rule describes a
+# symptom any service could show (down, erroring, slow), is evaluated
+# per `job`, and says nothing about a root cause. Tuning rules to the
+# scenarios would make detection look better than it is and hand the agent
+# hints — a threat to validity for the evaluation. Change a rule only if it
+# is wrong for normal operation, never to catch a particular scenario.
+#
+# Coverage limits (known): no queue-depth or container-resource metrics are
+# exported, so a throttled/idle worker with no jobs in flight shows no
+# symptom here; a stopped/paused/killed worker is caught by TargetDown.
+groups:
+  - name: vod-symptoms
+    rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }} metrics endpoint is not responding"
+          description: "Prometheus has failed to scrape {{ $labels.job }} ({{ $labels.instance }}) for 30s."
+
+      - alert: HighErrorRate
+        expr: |
+          (
+            sum by (job) (rate(http_server_duration_milliseconds_count{http_status_code=~"5..", http_target!~"/health.*"}[1m]))
+            /
+            sum by (job) (rate(http_server_duration_milliseconds_count{http_target!~"/health.*"}[1m]))
+          ) > 0.2
+          and
+          sum by (job) (rate(http_server_duration_milliseconds_count{http_target!~"/health.*"}[1m])) > 0.05
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} is returning many 5xx responses"
+          description: "More than 20% of {{ $labels.job }}'s HTTP responses were 5xx over the last minute."
+
+      - alert: HighLatency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (job, le) (rate(http_server_duration_milliseconds_bucket{http_target!~"/health.*"}[1m]))
+          ) > 1000
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} p95 request latency is above 1s"
+          description: "p95 HTTP latency of {{ $labels.job }} has been above 1000ms for 30s."
